@@ -25,8 +25,8 @@ func TestCheck_ReturnsSuccessForHealthyServer(
 	defer server.Close()
 
 	target := Target{
-		Name: "Google",
-		URL:  "https://google.com",
+		Name: "Test Server",
+		URL:  server.URL,
 	}
 
 	result := CheckTarget(target)
