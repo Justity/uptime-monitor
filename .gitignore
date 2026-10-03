@@ -31,3 +31,8 @@ go.work.sum
 # .idea/
 # .vscode/
 /.idea
+
+# Project build & runtime artifacts
+/bin/
+/data/
+*.db*
