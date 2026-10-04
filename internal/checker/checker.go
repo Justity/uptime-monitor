@@ -3,30 +3,30 @@ package checker
 import (
 	"net/http"
 	"time"
+
+	"github.com/Justity/uptime-monitor/internal/monitor"
 )
 
-func CheckTarget(
-	target Target,
-) CheckResult {
-
+func CheckTarget(m monitor.Monitor) monitor.Result {
 	start := time.Now()
 
-	resp, err := http.Get(target.URL)
-
+	resp, err := http.Get(m.Target) //nolint:gosec // Legacy prototype helper replaced in subsequent commit.
 	if err != nil {
-		return CheckResult{
-			Target: target,
-			IsUp:   false,
-			Error:  err,
+		return monitor.Result{
+			MonitorID: m.ID,
+			Status:    monitor.StatusDown,
+			CheckedAt: time.Now().UTC(),
+			Latency:   time.Since(start),
+			Message:   err.Error(),
 		}
 	}
-
 	defer resp.Body.Close()
 
-	return CheckResult{
-		Target:       target,
-		IsUp:         true,
-		StatusCode:   resp.StatusCode,
-		ResponseTime: time.Since(start),
+	return monitor.Result{
+		MonitorID:  m.ID,
+		Status:     monitor.StatusUp,
+		CheckedAt:  time.Now().UTC(),
+		Latency:    time.Since(start),
+		StatusCode: resp.StatusCode,
 	}
 }
