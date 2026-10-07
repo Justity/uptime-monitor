@@ -8,18 +8,15 @@ import (
 )
 
 func main() {
-	targets, err := config.LoadTargets(
-		"configs/targets.json",
-	)
-
+	cfg, err := config.Load("configs/config.yaml")
 	if err != nil {
 		panic(err)
 	}
 
 	s := scheduler.Scheduler{
-		Targets:     targets,
+		Targets:     cfg.ToMonitors(),
 		Interval:    30 * time.Second,
-		WorkerCount: 3,
+		WorkerCount: cfg.Scheduler.Workers,
 	}
 
 	s.Run()

@@ -1,0 +1,134 @@
+server:
+  listen: ":8080"
+  read_timeout: 10s
+  write_timeout: 15s
+  shutdown_timeout: 15s
+
+log:
+  level: info
+  format: json
+
+storage:
+  driver: postgres
+  dsn: ${DATABASE_URL}
+  retention: 2160h
+
+scheduler:
+  workers: 25
+  default_interval: 30s
+  default_timeout: 10s
+
+auth:
+  enabled: true
+  # Generate keys and SHA-256 digests with: uptime-monitor keygen
+  api_keys:
+    - name: status-dashboard-viewer
+      role: viewer
+      key_sha256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+    - name: sre-oncall-operator
+      role: operator
+      key_sha256: 486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7
+    - name: platform-gitops-admin
+      role: admin
+      key_sha256: 8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92
+
+status_page:
+  enabled: true
+  title: Acme Corp Service Status
+  description: Production platform availability, SLOs, and incident history.
+
+metrics:
+  enabled: true
+
+notifications:
+  default_channels:
+    - ops-slack
+  channels:
+    - name: oncall-telegram
+      type: telegram
+      telegram:
+        bot_token: ${TELEGRAM_BOT_TOKEN}
+        chat_id: ${TELEGRAM_CHAT_ID}
+    - name: ops-slack
+      type: slack
+      slack:
+        webhook_url: ${SLACK_WEBHOOK_URL}
+    - name: pager-webhook
+      type: webhook
+      webhook:
+        url: ${ALERT_WEBHOOK_URL}
+        secret: ${ALERT_WEBHOOK_SECRET}
+        headers:
+          X-Environment: production
+
+maintenance:
+  - name: Weekly Database Maintenance
+    start: "2026-10-15T02:00:00Z"
+    end: "2026-10-15T03:00:00Z"
+    monitors:
+      - checkout-api
+
+monitors:
+  - id: checkout-api
+    name: Checkout API
+    type: http
+    target: https://api.acme.example.com/healthz
+    interval: 15s
+    timeout: 5s
+    failure_threshold: 2
+    recovery_threshold: 2
+    group: Core Payments
+    public: true
+    slo_target: 99.95
+    tags:
+      team: payments
+      tier: p0
+    notify:
+      - oncall-telegram
+      - pager-webhook
+    http:
+      method: GET
+      expected_status: [200]
+      body_contains: '"status":"ok"'
+      latency_threshold: 750ms
+      cert_expiry_warning: 336h
+
+  - id: auth-grpc-port
+    name: Auth Service TCP
+    type: tcp
+    target: auth.internal.example.com:9090
+    interval: 20s
+    timeout: 5s
+    group: Identity
+    public: false
+    slo_target: 99.99
+    tags:
+      team: identity
+      tier: p0
+
+  - id: edge-tls
+    name: Edge Gateway TLS
+    type: tls
+    target: edge.acme.example.com:443
+    interval: 5m
+    timeout: 10s
+    group: Edge Security
+    public: true
+    slo_target: 99.9
+    tls:
+      expiry_warning: 504h
+      server_name: edge.acme.example.com
+
+  - id: public-dns
+    name: Public Edge DNS
+    type: dns
+    target: edge.acme.example.com
+    interval: 1m
+    timeout: 5s
+    group: Edge Security
+    public: true
+    slo_target: 99.99
+    dns:
+      record_type: A
+      expected:
+        - 93.184.216.34

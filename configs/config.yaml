@@ -1,0 +1,92 @@
+server:
+  listen: ":8080"
+  read_timeout: 10s
+  write_timeout: 15s
+  shutdown_timeout: 15s
+
+log:
+  level: info
+  format: text
+
+storage:
+  driver: sqlite
+  dsn: file:data/uptime.db
+  retention: 720h
+
+scheduler:
+  workers: 10
+  default_interval: 30s
+  default_timeout: 10s
+
+auth:
+  enabled: false
+
+status_page:
+  enabled: true
+  title: Uptime Guard - Demo Status
+  description: Self-hosted service availability and incident monitoring.
+
+metrics:
+  enabled: true
+
+monitors:
+  - id: self
+    name: Uptime Guard Health
+    type: http
+    target: http://localhost:8080/healthz
+    interval: 15s
+    timeout: 5s
+    group: Core
+    public: true
+    http:
+      expected_status: [200]
+      latency_threshold: 500ms
+
+  - id: google
+    name: Google
+    type: http
+    target: https://google.com
+    group: External
+    public: true
+
+  - id: github
+    name: GitHub
+    type: http
+    target: https://github.com
+    group: External
+    public: true
+
+  - id: go-dev
+    name: Go Website
+    type: http
+    target: https://go.dev
+    group: External
+    public: true
+
+  - id: github-tls
+    name: GitHub TLS Certificate
+    type: tls
+    target: github.com:443
+    interval: 1m
+    group: Security
+    public: true
+    tls:
+      expiry_warning: 336h
+
+  - id: go-dev-dns
+    name: Go DNS Resolution
+    type: dns
+    target: go.dev
+    interval: 1m
+    group: Infrastructure
+    public: true
+    dns:
+      record_type: A
+
+  - id: github-tcp
+    name: GitHub HTTPS Port
+    type: tcp
+    target: github.com:443
+    interval: 1m
+    group: Infrastructure
+    public: false
