@@ -5,10 +5,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Justity/uptime-monitor/internal/checker"
 	"github.com/Justity/uptime-monitor/internal/monitor"
 )
 
 func (s *Scheduler) Run() {
+	reg := checker.NewRegistry()
 	for {
 		jobs := make(chan monitor.Monitor)
 		results := make(chan monitor.Result)
@@ -16,7 +18,7 @@ func (s *Scheduler) Run() {
 
 		for i := 0; i < s.WorkerCount; i++ {
 			wg.Add(1)
-			go worker(jobs, results, &wg)
+			go worker(reg, jobs, results, &wg)
 		}
 
 		go func() {
