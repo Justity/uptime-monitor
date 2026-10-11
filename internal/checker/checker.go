@@ -21,6 +21,7 @@ func NewRegistry() *Registry {
 		checkers: make(map[monitor.Type]Checker),
 	}
 	r.Register(monitor.TypeHTTP, NewHTTPChecker())
+	r.Register(monitor.TypeTCP, NewTCPChecker())
 	return r
 }
 
