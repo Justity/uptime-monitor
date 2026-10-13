@@ -22,6 +22,7 @@ func NewRegistry() *Registry {
 	}
 	r.Register(monitor.TypeHTTP, NewHTTPChecker())
 	r.Register(monitor.TypeTCP, NewTCPChecker())
+	r.Register(monitor.TypeTLS, NewTLSChecker())
 	return r
 }
 
