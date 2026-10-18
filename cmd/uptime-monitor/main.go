@@ -1,9 +1,13 @@
 package main
 
 import (
-	"time"
+	"context"
+	"fmt"
+	"log/slog"
 
+	"github.com/Justity/uptime-monitor/internal/checker"
 	"github.com/Justity/uptime-monitor/internal/config"
+	"github.com/Justity/uptime-monitor/internal/monitor"
 	"github.com/Justity/uptime-monitor/internal/scheduler"
 )
 
@@ -13,11 +17,11 @@ func main() {
 		panic(err)
 	}
 
-	s := scheduler.Scheduler{
-		Targets:     cfg.ToMonitors(),
-		Interval:    30 * time.Second,
-		WorkerCount: cfg.Scheduler.Workers,
-	}
+	reg := checker.NewRegistry()
+	s := scheduler.New(func(ctx context.Context, m monitor.Monitor) {
+		fmt.Println(reg.Check(ctx, m))
+	}, cfg.Scheduler.Workers, slog.Default())
 
-	s.Run()
+	s.Sync(cfg.ToMonitors())
+	s.Run(context.Background())
 }
