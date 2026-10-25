@@ -17,12 +17,16 @@ import (
 
 	"github.com/Justity/uptime-monitor/internal/monitor"
 	"github.com/Justity/uptime-monitor/internal/storage"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
-const millisPerDay = 86_400_000
+const (
+	millisPerDay            = 86_400_000
+	pgMigrationLockID int64 = 0x757074696d65
+)
 
-//go:embed migrations/sqlite/*.sql
+//go:embed migrations/sqlite/*.sql migrations/postgres/*.sql
 var migrationsFS embed.FS
 
 type Store struct {
@@ -48,6 +52,24 @@ func Open(ctx context.Context, driver, dsn string) (*Store, error) {
 		if err := db.PingContext(ctx); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("ping sqlite: %w", err)
+		}
+		return &Store{
+			db:     db,
+			driver: driver,
+			now:    func() time.Time { return time.Now().UTC() },
+		}, nil
+	case "postgres":
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			return nil, fmt.Errorf("open postgres: %w", err)
+		}
+		db.SetMaxOpenConns(25)
+		db.SetMaxIdleConns(10)
+		db.SetConnMaxLifetime(30 * time.Minute)
+		db.SetConnMaxIdleTime(5 * time.Minute)
+		if err := db.PingContext(ctx); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("ping postgres: %w", err)
 		}
 		return &Store{
 			db:     db,
@@ -99,13 +121,40 @@ type migrationFile struct {
 	sql     string
 }
 
+type migrationRunner interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
 func (s *Store) Migrate(ctx context.Context) error {
 	migrations, err := loadMigrations(s.driver)
 	if err != nil {
 		return err
 	}
 
-	if _, err := s.db.ExecContext(ctx, `
+	if s.driver == "postgres" {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return fmt.Errorf("acquire postgres connection for migrations: %w", err)
+		}
+		defer conn.Close()
+
+		if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, pgMigrationLockID); err != nil {
+			return fmt.Errorf("acquire postgres migration lock: %w", err)
+		}
+		defer func() {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, pgMigrationLockID)
+		}()
+
+		return s.applyMigrations(ctx, conn, migrations)
+	}
+
+	return s.applyMigrations(ctx, s.db, migrations)
+}
+
+func (s *Store) applyMigrations(ctx context.Context, runner migrationRunner, migrations []migrationFile) error {
+	if _, err := runner.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version INTEGER PRIMARY KEY,
 			applied_at BIGINT NOT NULL
@@ -115,7 +164,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 
 	applied := make(map[int]bool)
-	rows, err := s.db.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+	rows, err := runner.QueryContext(ctx, `SELECT version FROM schema_migrations`)
 	if err != nil {
 		return fmt.Errorf("query applied migrations: %w", err)
 	}
@@ -137,7 +186,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if applied[m.version] {
 			continue
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := runner.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %04d: %w", m.version, err)
 		}

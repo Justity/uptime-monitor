@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,18 @@ import (
 	"github.com/Justity/uptime-monitor/internal/storage"
 )
 
+func TestLoadMigrations(t *testing.T) {
+	for _, driver := range []string{"sqlite", "postgres"} {
+		files, err := loadMigrations(driver)
+		if err != nil {
+			t.Fatalf("loadMigrations(%s) error = %v", driver, err)
+		}
+		if len(files) == 0 || files[0].version != 1 {
+			t.Fatalf("unexpected migrations for %s: %+v", driver, files)
+		}
+	}
+}
+
 func TestSQLiteStore(t *testing.T) {
 	ctx := context.Background()
 	dsn := "file:" + filepath.Join(t.TempDir(), "nested", "uptime.db")
@@ -18,6 +31,26 @@ func TestSQLiteStore(t *testing.T) {
 	s, err := Open(ctx, "sqlite", dsn)
 	if err != nil {
 		t.Fatalf("Open(sqlite) error = %v", err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+	}()
+
+	runStoreSuite(t, s)
+}
+
+func TestPostgresStore(t *testing.T) {
+	dsn := os.Getenv("UPTIME_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("UPTIME_TEST_POSTGRES_DSN not set")
+	}
+
+	ctx := context.Background()
+	s, err := Open(ctx, "postgres", dsn)
+	if err != nil {
+		t.Fatalf("Open(postgres) error = %v", err)
 	}
 	defer func() {
 		if err := s.Close(); err != nil {
