@@ -45,6 +45,24 @@ func TestCLI_Validate(t *testing.T) {
 	}
 }
 
+func TestCLI_Migrate(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	cfgPath := filepath.Join(t.TempDir(), "cfg.yaml")
+	content := "storage:\n  driver: sqlite\n  dsn: file:" + filepath.ToSlash(dbPath) + "\nmonitors: []\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"migrate", "-config", cfgPath}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("migrate exit code = %d, stderr = %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "migrations applied") {
+		t.Fatalf("unexpected migrate stdout: %q", out.String())
+	}
+}
+
 func TestCLI_UnknownCommand(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	code := run([]string{"bogus"}, &out, &errBuf)

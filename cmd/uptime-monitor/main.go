@@ -10,11 +10,13 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Justity/uptime-monitor/internal/checker"
 	"github.com/Justity/uptime-monitor/internal/config"
 	"github.com/Justity/uptime-monitor/internal/monitor"
 	"github.com/Justity/uptime-monitor/internal/scheduler"
+	"github.com/Justity/uptime-monitor/internal/storage/sqlstore"
 	"github.com/Justity/uptime-monitor/internal/version"
 )
 
@@ -58,6 +60,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "configuration valid (%d monitors)\n", len(cfg.Monitors))
 		return 0
 
+	case "migrate":
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "load config: %v\n", err)
+			return 1
+		}
+		return runMigrate(cfg, stdout, stderr)
+
 	case "serve":
 		cfg, err := config.Load(*configPath)
 		if err != nil {
@@ -65,24 +75,62 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		logger := newLogger(cfg.Log, stdout)
-		return runServe(cfg, logger)
+		return runServe(cfg, logger, stderr)
 
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", subcmd)
-		fmt.Fprintln(stderr, "usage: uptime-monitor [serve|validate|version] [-config path]")
+		fmt.Fprintln(stderr, "usage: uptime-monitor [serve|validate|migrate|version] [-config path]")
 		return 2
 	}
 }
 
-func runServe(cfg *config.Config, logger *slog.Logger) int {
+func runMigrate(cfg *config.Config, stdout, stderr io.Writer) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	store, err := sqlstore.Open(ctx, cfg.Storage.Driver, cfg.Storage.DSN)
+	if err != nil {
+		fmt.Fprintf(stderr, "open storage: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	if err := store.Migrate(ctx); err != nil {
+		fmt.Fprintf(stderr, "run migrations: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "migrations applied (%s)\n", cfg.Storage.Driver)
+	return 0
+}
+
+func runServe(cfg *config.Config, logger *slog.Logger, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	reg := checker.NewRegistry()
-	monitors := cfg.ToMonitors()
+	store, err := sqlstore.Open(ctx, cfg.Storage.Driver, cfg.Storage.DSN)
+	if err != nil {
+		fmt.Fprintf(stderr, "open storage: %v\n", err)
+		return 1
+	}
+	defer store.Close()
 
+	if err := store.Migrate(ctx); err != nil {
+		fmt.Fprintf(stderr, "run migrations: %v\n", err)
+		return 1
+	}
+
+	monitors := cfg.ToMonitors()
+	if err := store.SyncMonitors(ctx, monitors); err != nil {
+		fmt.Fprintf(stderr, "sync monitors: %v\n", err)
+		return 1
+	}
+
+	reg := checker.NewRegistry()
 	sched := scheduler.New(func(checkCtx context.Context, m monitor.Monitor) {
 		res := reg.Check(checkCtx, m)
+		if err := store.SaveResult(checkCtx, res); err != nil {
+			logger.Warn("failed to persist check result", "monitor", m.ID, "error", err)
+		}
 		logger.Info("check completed",
 			"monitor", res.MonitorID,
 			"type", m.Type,
@@ -93,9 +141,21 @@ func runServe(cfg *config.Config, logger *slog.Logger) int {
 		)
 	}, cfg.Scheduler.Workers, logger)
 
+	records, err := store.ListMonitorRecords(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "list monitor records: %v\n", err)
+		return 1
+	}
+	for _, rec := range records {
+		if rec.Paused && !rec.Archived {
+			sched.Pause(rec.ID)
+		}
+	}
+
 	sched.Sync(monitors)
 	logger.Info("uptime-monitor started",
 		"version", version.Version,
+		"storage", cfg.Storage.Driver,
 		"monitors", len(monitors),
 		"workers", cfg.Scheduler.Workers,
 	)
