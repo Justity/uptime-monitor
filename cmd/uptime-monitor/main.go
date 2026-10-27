@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/Justity/uptime-monitor/internal/config"
 	"github.com/Justity/uptime-monitor/internal/monitor"
 	"github.com/Justity/uptime-monitor/internal/scheduler"
+	"github.com/Justity/uptime-monitor/internal/storage"
 	"github.com/Justity/uptime-monitor/internal/storage/sqlstore"
 	"github.com/Justity/uptime-monitor/internal/version"
 )
@@ -160,7 +162,15 @@ func runServe(cfg *config.Config, logger *slog.Logger, stderr io.Writer) int {
 		"workers", cfg.Scheduler.Workers,
 	)
 
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		storage.RunRetentionLoop(ctx, store, cfg.Storage.Retention, time.Hour, logger)
+	}()
+
 	sched.Run(ctx)
+	wg.Wait()
 	logger.Info("uptime-monitor stopped")
 	return 0
 }
