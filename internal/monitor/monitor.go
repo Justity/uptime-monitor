@@ -120,3 +120,19 @@ func NewIncidentID() (string, error) {
 	}
 	return "inc_" + hex.EncodeToString(buf[:]), nil
 }
+
+type EventKind string
+
+const (
+	EventIncidentOpened   EventKind = "incident.opened"
+	EventIncidentResolved EventKind = "incident.resolved"
+	EventMonitorDegraded  EventKind = "monitor.degraded"
+)
+
+type Event struct {
+	Kind       EventKind `json:"event"`
+	Monitor    Monitor   `json:"monitor"`
+	Incident   *Incident `json:"incident,omitempty"`
+	Result     Result    `json:"result"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
