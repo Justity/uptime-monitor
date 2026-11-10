@@ -15,7 +15,9 @@ import (
 
 	"github.com/Justity/uptime-monitor/internal/checker"
 	"github.com/Justity/uptime-monitor/internal/config"
+	"github.com/Justity/uptime-monitor/internal/engine"
 	"github.com/Justity/uptime-monitor/internal/monitor"
+	"github.com/Justity/uptime-monitor/internal/notify"
 	"github.com/Justity/uptime-monitor/internal/scheduler"
 	"github.com/Justity/uptime-monitor/internal/storage"
 	"github.com/Justity/uptime-monitor/internal/storage/sqlstore"
@@ -127,11 +129,27 @@ func runServe(cfg *config.Config, logger *slog.Logger, stderr io.Writer) int {
 		return 1
 	}
 
+	disp := notify.NewDispatcher(
+		buildNotifiers(cfg.Notifications),
+		cfg.Notifications.DefaultChannels,
+		buildMaintenance(cfg.Maintenance),
+		nil,
+		logger,
+		notify.DispatcherOptions{},
+	)
+
+	eng := engine.New(store, disp, nil)
+	eng.SetMonitors(monitors)
+	if err := eng.Restore(ctx); err != nil {
+		fmt.Fprintf(stderr, "restore incident state: %v\n", err)
+		return 1
+	}
+
 	reg := checker.NewRegistry()
 	sched := scheduler.New(func(checkCtx context.Context, m monitor.Monitor) {
 		res := reg.Check(checkCtx, m)
-		if err := store.SaveResult(checkCtx, res); err != nil {
-			logger.Warn("failed to persist check result", "monitor", m.ID, "error", err)
+		if err := eng.HandleResult(checkCtx, m, res); err != nil {
+			logger.Warn("failed to handle check result", "monitor", m.ID, "error", err)
 		}
 		logger.Info("check completed",
 			"monitor", res.MonitorID,
@@ -163,7 +181,11 @@ func runServe(cfg *config.Config, logger *slog.Logger, stderr io.Writer) int {
 	)
 
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		disp.Run(ctx)
+	}()
 	go func() {
 		defer wg.Done()
 		storage.RunRetentionLoop(ctx, store, cfg.Storage.Retention, time.Hour, logger)
@@ -173,6 +195,40 @@ func runServe(cfg *config.Config, logger *slog.Logger, stderr io.Writer) int {
 	wg.Wait()
 	logger.Info("uptime-monitor stopped")
 	return 0
+}
+
+func buildNotifiers(cfg config.NotificationsConfig) map[string]notify.Notifier {
+	out := make(map[string]notify.Notifier, len(cfg.Channels))
+	for _, ch := range cfg.Channels {
+		switch ch.Type {
+		case "telegram":
+			if ch.Telegram != nil {
+				out[ch.Name] = notify.NewTelegramNotifier(ch.Name, ch.Telegram.BotToken, ch.Telegram.ChatID, ch.Telegram.APIURL, nil)
+			}
+		case "slack":
+			if ch.Slack != nil {
+				out[ch.Name] = notify.NewSlackNotifier(ch.Name, ch.Slack.WebhookURL, nil)
+			}
+		case "webhook":
+			if ch.Webhook != nil {
+				out[ch.Name] = notify.NewWebhookNotifier(ch.Name, ch.Webhook.URL, ch.Webhook.Secret, ch.Webhook.Headers, nil)
+			}
+		}
+	}
+	return out
+}
+
+func buildMaintenance(windows []config.MaintenanceConfig) *notify.Maintenance {
+	items := make([]notify.MaintenanceWindow, 0, len(windows))
+	for _, w := range windows {
+		items = append(items, notify.MaintenanceWindow{
+			Name:     w.Name,
+			Start:    w.Start,
+			End:      w.End,
+			Monitors: w.Monitors,
+		})
+	}
+	return notify.NewMaintenance(items)
 }
 
 func newLogger(cfg config.LogConfig, out io.Writer) *slog.Logger {
