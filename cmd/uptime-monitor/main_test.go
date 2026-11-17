@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +62,34 @@ func TestCLI_Migrate(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "migrations applied") {
 		t.Fatalf("unexpected migrate stdout: %q", out.String())
+	}
+}
+
+func TestCLI_Keygen(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"keygen"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("keygen exit code = %d, stderr = %s", code, errBuf.String())
+	}
+
+	var key, hash string
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		if k, v, ok := strings.Cut(line, ":"); ok {
+			val := strings.TrimSpace(v)
+			switch strings.TrimSpace(k) {
+			case "key":
+				key = val
+			case "key_sha256":
+				hash = val
+			}
+		}
+	}
+	if key == "" || len(hash) != 64 {
+		t.Fatalf("unexpected keygen output:\n%s", out.String())
+	}
+	sum := sha256.Sum256([]byte(key))
+	if want := hex.EncodeToString(sum[:]); hash != want {
+		t.Fatalf("key_sha256 = %s, want %s", hash, want)
 	}
 }
 

@@ -27,6 +27,7 @@ type Options struct {
 	Store       storage.Store
 	Engine      EngineReader
 	Pauser      Pauser
+	Auth        *Authenticator
 	Logger      *slog.Logger
 	Now         func() time.Time
 	Title       string
@@ -39,6 +40,7 @@ type Options struct {
 
 type Server struct {
 	opts    Options
+	auth    *Authenticator
 	handler http.Handler
 }
 
@@ -53,7 +55,7 @@ func NewServer(opts Options) *Server {
 		opts.Title = "Uptime Guard Status"
 	}
 
-	s := &Server{opts: opts}
+	s := &Server{opts: opts, auth: opts.Auth}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -70,12 +72,12 @@ func NewServer(opts Options) *Server {
 		mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPI)
 	}
 
-	mux.HandleFunc("GET /api/v1/monitors", s.handleListMonitors)
-	mux.HandleFunc("GET /api/v1/monitors/{id}", s.handleGetMonitor)
-	mux.HandleFunc("GET /api/v1/monitors/{id}/results", s.handleListResults)
-	mux.HandleFunc("GET /api/v1/monitors/{id}/uptime", s.handleMonitorUptime)
-	mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
-	mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
+	mux.HandleFunc("GET /api/v1/monitors", s.requireRole(RoleViewer, s.handleListMonitors))
+	mux.HandleFunc("GET /api/v1/monitors/{id}", s.requireRole(RoleViewer, s.handleGetMonitor))
+	mux.HandleFunc("GET /api/v1/monitors/{id}/results", s.requireRole(RoleViewer, s.handleListResults))
+	mux.HandleFunc("GET /api/v1/monitors/{id}/uptime", s.requireRole(RoleViewer, s.handleMonitorUptime))
+	mux.HandleFunc("GET /api/v1/incidents", s.requireRole(RoleViewer, s.handleListIncidents))
+	mux.HandleFunc("GET /api/v1/incidents/{id}", s.requireRole(RoleViewer, s.handleGetIncident))
 
 	s.handler = s.withRequestID(s.withAccessLog(s.withRecover(mux)))
 	return s

@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -40,6 +44,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if subcmd == "version" {
 		fmt.Fprintln(stdout, version.String())
 		return 0
+	}
+	if subcmd == "keygen" {
+		return runKeygen(stdout, stderr)
 	}
 
 	defaultCfg := defaultConfigPath
@@ -83,9 +90,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", subcmd)
-		fmt.Fprintln(stderr, "usage: uptime-monitor [serve|validate|migrate|version] [-config path]")
+		fmt.Fprintln(stderr, "usage: uptime-monitor [serve|validate|migrate|keygen|version] [-config path]")
 		return 2
 	}
+}
+
+func runKeygen(stdout, stderr io.Writer) int {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		fmt.Fprintf(stderr, "generate random key: %v\n", err)
+		return 1
+	}
+	key := base64.RawURLEncoding.EncodeToString(raw[:])
+	sum := sha256.Sum256([]byte(key))
+	fmt.Fprintf(stdout, "key:        %s\nkey_sha256: %s\n", key, hex.EncodeToString(sum[:]))
+	return 0
 }
 
 func runMigrate(cfg *config.Config, stdout, stderr io.Writer) int {
