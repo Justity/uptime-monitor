@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Justity/uptime-monitor/internal/config"
 	"github.com/Justity/uptime-monitor/internal/engine"
 	"github.com/Justity/uptime-monitor/internal/monitor"
 	"github.com/Justity/uptime-monitor/internal/storage/sqlstore"
@@ -171,5 +173,96 @@ func TestAPI_MonitorsResultsUptimeAndIncidents(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/incidents/"+incList.Incidents[0].ID, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get incident status=%d", rec.Code)
+	}
+}
+
+func TestAPI_PauseResumeAndAcknowledge(t *testing.T) {
+	auth, err := NewAuthenticator(config.AuthConfig{
+		Enabled: true,
+		APIKeys: []config.APIKeyConfig{
+			{Name: "ci-viewer", Role: "viewer", Key: "view-key"},
+			{Name: "sre-alice", Role: "operator", Key: "op-key"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv, _, eng := setupTestServer(t, func(o *Options) {
+		o.Auth = auth
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/monitors/public-api/pause", nil)
+	req.Header.Set("Authorization", "Bearer view-key")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer pause status=%d, want 403", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/monitors/public-api/pause", nil)
+	req.Header.Set("Authorization", "Bearer op-key")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator pause status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitors/public-api", nil)
+	req.Header.Set("Authorization", "Bearer view-key")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var mv monitorView
+	if err := json.Unmarshal(rec.Body.Bytes(), &mv); err != nil {
+		t.Fatal(err)
+	}
+	if !mv.Paused || mv.Status != monitor.StatusPaused {
+		t.Fatalf("expected monitor to appear paused, got %+v", mv)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/monitors/public-api/resume", nil)
+	req.Header.Set("Authorization", "Bearer op-key")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator resume status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/monitors/missing/pause", nil)
+	req.Header.Set("Authorization", "Bearer op-key")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing pause status=%d, want 404", rec.Code)
+	}
+
+	snaps := eng.Snapshot()
+	incID := snaps[1].OpenIncident.ID
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/incidents/"+incID+"/acknowledge", nil)
+	req.Header.Set("Authorization", "Bearer op-key")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ack status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var acked monitor.Incident
+	if err := json.Unmarshal(rec.Body.Bytes(), &acked); err != nil {
+		t.Fatal(err)
+	}
+	if acked.AcknowledgedAt == nil || acked.AcknowledgedBy != "sre-alice" {
+		t.Fatalf("unexpected acknowledged incident: %+v", acked)
+	}
+
+	if eng.Snapshot()[1].OpenIncident.AcknowledgedBy != "sre-alice" {
+		t.Fatal("expected Engine.Snapshot() to reflect acknowledgement")
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/incidents/"+incID+"/acknowledge", strings.NewReader(`{"by":"bob"}`))
+	req.Header.Set("Authorization", "Bearer op-key")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate ack status=%d, want 409", rec.Code)
 	}
 }

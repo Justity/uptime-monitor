@@ -1,9 +1,13 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Justity/uptime-monitor/internal/engine"
@@ -151,11 +155,12 @@ func (s *Server) handlePublicStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	overall := computeOverallStatus(activeCount, downCount, degradedCount)
+	title, desc := s.statusMetadata()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"overall_status":   overall,
-		"title":            s.opts.Title,
-		"description":      s.opts.Description,
+		"title":            title,
+		"description":      desc,
 		"generated_at":     now,
 		"monitors":         publicMonitors,
 		"active_incidents": activeInc,
@@ -356,6 +361,97 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, inc)
+}
+
+func (s *Server) handlePauseMonitor(w http.ResponseWriter, r *http.Request) {
+	s.handleSetPaused(w, r, true)
+}
+
+func (s *Server) handleResumeMonitor(w http.ResponseWriter, r *http.Request) {
+	s.handleSetPaused(w, r, false)
+}
+
+func (s *Server) handleSetPaused(w http.ResponseWriter, r *http.Request, paused bool) {
+	id := r.PathValue("id")
+	if _, ok := s.findMonitor(id); !ok {
+		writeError(w, http.StatusNotFound, "not_found", "monitor not found")
+		return
+	}
+	if err := s.opts.Store.SetMonitorPaused(r.Context(), id, paused); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "monitor not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to update monitor pause state")
+		return
+	}
+
+	action := "monitor.resume"
+	if s.opts.Pauser != nil {
+		if paused {
+			s.opts.Pauser.Pause(id)
+			action = "monitor.pause"
+		} else {
+			s.opts.Pauser.Resume(id)
+		}
+	} else if paused {
+		action = "monitor.pause"
+	}
+
+	s.audit(r, action, id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":     id,
+		"paused": paused,
+	})
+}
+
+func (s *Server) handleAcknowledgeIncident(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	var req struct {
+		By string `json:"by"`
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8192))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "failed to read request body")
+		return
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON request body")
+			return
+		}
+	}
+
+	by := strings.TrimSpace(req.By)
+	if by == "" {
+		by = IdentityFromContext(r.Context()).Name
+	}
+
+	now := s.opts.Now().UTC()
+	err = s.opts.Store.AcknowledgeIncident(r.Context(), id, by, now)
+	if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "incident not found")
+		return
+	}
+	if errors.Is(err, storage.ErrConflict) {
+		writeError(w, http.StatusConflict, "conflict", "incident already acknowledged")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to acknowledge incident")
+		return
+	}
+
+	s.opts.Engine.MarkAcknowledged(id, by, now)
+	s.audit(r, "incident.acknowledge", id)
+
+	updated, err := s.opts.Store.GetIncident(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to reload acknowledged incident")
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) findMonitor(id string) (engine.MonitorStatus, bool) {

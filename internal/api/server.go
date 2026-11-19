@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Justity/uptime-monitor/internal/engine"
@@ -42,6 +43,10 @@ type Server struct {
 	opts    Options
 	auth    *Authenticator
 	handler http.Handler
+
+	metaMu      sync.RWMutex
+	title       string
+	description string
 }
 
 func NewServer(opts Options) *Server {
@@ -55,7 +60,12 @@ func NewServer(opts Options) *Server {
 		opts.Title = "Uptime Guard Status"
 	}
 
-	s := &Server{opts: opts, auth: opts.Auth}
+	s := &Server{
+		opts:        opts,
+		auth:        opts.Auth,
+		title:       opts.Title,
+		description: opts.Description,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -76,11 +86,29 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("GET /api/v1/monitors/{id}", s.requireRole(RoleViewer, s.handleGetMonitor))
 	mux.HandleFunc("GET /api/v1/monitors/{id}/results", s.requireRole(RoleViewer, s.handleListResults))
 	mux.HandleFunc("GET /api/v1/monitors/{id}/uptime", s.requireRole(RoleViewer, s.handleMonitorUptime))
+	mux.HandleFunc("POST /api/v1/monitors/{id}/pause", s.requireRole(RoleOperator, s.handlePauseMonitor))
+	mux.HandleFunc("POST /api/v1/monitors/{id}/resume", s.requireRole(RoleOperator, s.handleResumeMonitor))
 	mux.HandleFunc("GET /api/v1/incidents", s.requireRole(RoleViewer, s.handleListIncidents))
 	mux.HandleFunc("GET /api/v1/incidents/{id}", s.requireRole(RoleViewer, s.handleGetIncident))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/acknowledge", s.requireRole(RoleOperator, s.handleAcknowledgeIncident))
 
 	s.handler = s.withRequestID(s.withAccessLog(s.withRecover(mux)))
 	return s
+}
+
+func (s *Server) SetStatusMetadata(title, description string) {
+	s.metaMu.Lock()
+	if title != "" {
+		s.title = title
+	}
+	s.description = description
+	s.metaMu.Unlock()
+}
+
+func (s *Server) statusMetadata() (string, string) {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.title, s.description
 }
 
 func (s *Server) Handler() http.Handler {
