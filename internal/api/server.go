@@ -91,6 +91,7 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("GET /api/v1/incidents", s.requireRole(RoleViewer, s.handleListIncidents))
 	mux.HandleFunc("GET /api/v1/incidents/{id}", s.requireRole(RoleViewer, s.handleGetIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/acknowledge", s.requireRole(RoleOperator, s.handleAcknowledgeIncident))
+	mux.HandleFunc("POST /api/v1/admin/reload", s.requireRole(RoleAdmin, s.handleAdminReload))
 
 	s.handler = s.withRequestID(s.withAccessLog(s.withRecover(mux)))
 	return s

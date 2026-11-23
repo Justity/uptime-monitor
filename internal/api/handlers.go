@@ -454,6 +454,19 @@ func (s *Server) handleAcknowledgeIncident(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func (s *Server) handleAdminReload(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Reloader == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "reload handler is not configured")
+		return
+	}
+	if err := s.opts.Reloader(r.Context()); err != nil {
+		writeError(w, http.StatusBadRequest, "reload_failed", err.Error())
+		return
+	}
+	s.audit(r, "config.reload", "config")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "reloaded"})
+}
+
 func (s *Server) findMonitor(id string) (engine.MonitorStatus, bool) {
 	for _, st := range s.opts.Engine.Snapshot() {
 		if st.Monitor.ID == id {

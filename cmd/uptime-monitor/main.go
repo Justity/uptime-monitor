@@ -13,17 +13,11 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
-	"github.com/Justity/uptime-monitor/internal/checker"
+	"github.com/Justity/uptime-monitor/internal/app"
 	"github.com/Justity/uptime-monitor/internal/config"
-	"github.com/Justity/uptime-monitor/internal/engine"
-	"github.com/Justity/uptime-monitor/internal/monitor"
-	"github.com/Justity/uptime-monitor/internal/notify"
-	"github.com/Justity/uptime-monitor/internal/scheduler"
-	"github.com/Justity/uptime-monitor/internal/storage"
 	"github.com/Justity/uptime-monitor/internal/storage/sqlstore"
 	"github.com/Justity/uptime-monitor/internal/version"
 )
@@ -86,7 +80,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		logger := newLogger(cfg.Log, stdout)
-		return runServe(cfg, logger, stderr)
+		return runServe(*configPath, cfg, logger, stderr)
 
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", subcmd)
@@ -126,128 +120,21 @@ func runMigrate(cfg *config.Config, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runServe(cfg *config.Config, logger *slog.Logger, stderr io.Writer) int {
+func runServe(cfgPath string, cfg *config.Config, logger *slog.Logger, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	store, err := sqlstore.Open(ctx, cfg.Storage.Driver, cfg.Storage.DSN)
+	application, err := app.New(ctx, cfgPath, cfg, logger, app.Options{})
 	if err != nil {
-		fmt.Fprintf(stderr, "open storage: %v\n", err)
-		return 1
-	}
-	defer store.Close()
-
-	if err := store.Migrate(ctx); err != nil {
-		fmt.Fprintf(stderr, "run migrations: %v\n", err)
+		fmt.Fprintf(stderr, "initialize application: %v\n", err)
 		return 1
 	}
 
-	monitors := cfg.ToMonitors()
-	if err := store.SyncMonitors(ctx, monitors); err != nil {
-		fmt.Fprintf(stderr, "sync monitors: %v\n", err)
+	if err := application.Run(ctx); err != nil {
+		fmt.Fprintf(stderr, "application error: %v\n", err)
 		return 1
 	}
-
-	disp := notify.NewDispatcher(
-		buildNotifiers(cfg.Notifications),
-		cfg.Notifications.DefaultChannels,
-		buildMaintenance(cfg.Maintenance),
-		nil,
-		logger,
-		notify.DispatcherOptions{},
-	)
-
-	eng := engine.New(store, disp, nil)
-	eng.SetMonitors(monitors)
-	if err := eng.Restore(ctx); err != nil {
-		fmt.Fprintf(stderr, "restore incident state: %v\n", err)
-		return 1
-	}
-
-	reg := checker.NewRegistry()
-	sched := scheduler.New(func(checkCtx context.Context, m monitor.Monitor) {
-		res := reg.Check(checkCtx, m)
-		if err := eng.HandleResult(checkCtx, m, res); err != nil {
-			logger.Warn("failed to handle check result", "monitor", m.ID, "error", err)
-		}
-		logger.Info("check completed",
-			"monitor", res.MonitorID,
-			"type", m.Type,
-			"status", res.Status,
-			"latency_ms", res.Latency.Milliseconds(),
-			"status_code", res.StatusCode,
-			"message", res.Message,
-		)
-	}, cfg.Scheduler.Workers, logger)
-
-	records, err := store.ListMonitorRecords(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "list monitor records: %v\n", err)
-		return 1
-	}
-	for _, rec := range records {
-		if rec.Paused && !rec.Archived {
-			sched.Pause(rec.ID)
-		}
-	}
-
-	sched.Sync(monitors)
-	logger.Info("uptime-monitor started",
-		"version", version.Version,
-		"storage", cfg.Storage.Driver,
-		"monitors", len(monitors),
-		"workers", cfg.Scheduler.Workers,
-	)
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		disp.Run(ctx)
-	}()
-	go func() {
-		defer wg.Done()
-		storage.RunRetentionLoop(ctx, store, cfg.Storage.Retention, time.Hour, logger)
-	}()
-
-	sched.Run(ctx)
-	wg.Wait()
-	logger.Info("uptime-monitor stopped")
 	return 0
-}
-
-func buildNotifiers(cfg config.NotificationsConfig) map[string]notify.Notifier {
-	out := make(map[string]notify.Notifier, len(cfg.Channels))
-	for _, ch := range cfg.Channels {
-		switch ch.Type {
-		case "telegram":
-			if ch.Telegram != nil {
-				out[ch.Name] = notify.NewTelegramNotifier(ch.Name, ch.Telegram.BotToken, ch.Telegram.ChatID, ch.Telegram.APIURL, nil)
-			}
-		case "slack":
-			if ch.Slack != nil {
-				out[ch.Name] = notify.NewSlackNotifier(ch.Name, ch.Slack.WebhookURL, nil)
-			}
-		case "webhook":
-			if ch.Webhook != nil {
-				out[ch.Name] = notify.NewWebhookNotifier(ch.Name, ch.Webhook.URL, ch.Webhook.Secret, ch.Webhook.Headers, nil)
-			}
-		}
-	}
-	return out
-}
-
-func buildMaintenance(windows []config.MaintenanceConfig) *notify.Maintenance {
-	items := make([]notify.MaintenanceWindow, 0, len(windows))
-	for _, w := range windows {
-		items = append(items, notify.MaintenanceWindow{
-			Name:     w.Name,
-			Start:    w.Start,
-			End:      w.End,
-			Monitors: w.Monitors,
-		})
-	}
-	return notify.NewMaintenance(items)
 }
 
 func newLogger(cfg config.LogConfig, out io.Writer) *slog.Logger {
