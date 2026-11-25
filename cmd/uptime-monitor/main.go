@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	apispec "github.com/Justity/uptime-monitor/api"
 	"github.com/Justity/uptime-monitor/internal/app"
 	"github.com/Justity/uptime-monitor/internal/config"
 	"github.com/Justity/uptime-monitor/internal/storage/sqlstore"
@@ -124,7 +125,9 @@ func runServe(cfgPath string, cfg *config.Config, logger *slog.Logger, stderr io
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	application, err := app.New(ctx, cfgPath, cfg, logger, app.Options{})
+	application, err := app.New(ctx, cfgPath, cfg, logger, app.Options{
+		OpenAPISpec: apispec.OpenAPIYAML,
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "initialize application: %v\n", err)
 		return 1

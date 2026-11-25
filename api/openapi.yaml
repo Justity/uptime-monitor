@@ -1,0 +1,487 @@
+openapi: 3.1.0
+info:
+  title: Uptime Guard REST API
+  version: 1.0.0
+  description: >
+    Self-hosted synthetic monitoring, incident management, SLO reporting, and
+    public status API for Uptime Guard.
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:8080
+    description: Local or self-hosted instance
+
+tags:
+  - name: Health
+    description: Liveness and readiness probes
+  - name: Public
+    description: Unauthenticated status endpoints
+  - name: Monitors
+    description: Monitor status, probe history, SLO uptime, and control
+  - name: Incidents
+    description: Incident listing and acknowledgement
+  - name: Admin
+    description: Administrative lifecycle operations
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Static API key matched against SHA-256 hashes configured under auth.api_keys.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              examples: [not_found, unauthorized, forbidden, conflict, bad_request]
+            message:
+              type: string
+
+    Result:
+      type: object
+      required: [monitor_id, status, checked_at, latency]
+      properties:
+        monitor_id:
+          type: string
+        status:
+          type: string
+          enum: [unknown, up, degraded, down]
+        checked_at:
+          type: string
+          format: date-time
+        latency:
+          type: integer
+          description: Latency duration in nanoseconds
+        status_code:
+          type: integer
+        message:
+          type: string
+        cert_expires_at:
+          type: string
+          format: date-time
+
+    Incident:
+      type: object
+      required: [id, monitor_id, started_at, cause]
+      properties:
+        id:
+          type: string
+          examples: [inc_0123456789abcdef]
+        monitor_id:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+        cause:
+          type: string
+        acknowledged_at:
+          type: string
+          format: date-time
+        acknowledged_by:
+          type: string
+
+    MonitorView:
+      type: object
+      required: [id, name, type, target, status, paused, slo_target]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [http, tcp, tls, dns]
+        target:
+          type: string
+        interval:
+          type: string
+        timeout:
+          type: string
+        failure_threshold:
+          type: integer
+        recovery_threshold:
+          type: integer
+        group:
+          type: string
+        public:
+          type: boolean
+        tags:
+          type: object
+          additionalProperties:
+            type: string
+        slo_target:
+          type: number
+        status:
+          type: string
+          enum: [unknown, up, degraded, down, paused]
+        paused:
+          type: boolean
+        last_result:
+          $ref: "#/components/schemas/Result"
+        open_incident:
+          $ref: "#/components/schemas/Incident"
+
+    Stats:
+      type: object
+      properties:
+        total:
+          type: integer
+        up:
+          type: integer
+        degraded:
+          type: integer
+        down:
+          type: integer
+        avg_latency:
+          type: integer
+
+    ErrorBudget:
+      type: object
+      properties:
+        allowed_downtime:
+          type: integer
+        consumed_downtime:
+          type: integer
+        remaining_percent:
+          type: number
+
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  version:
+                    type: string
+
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe verifying storage connectivity
+      responses:
+        "200":
+          description: Ready to serve traffic
+        "503":
+          description: Storage backend unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /status:
+    get:
+      tags: [Public]
+      summary: HTML public status page
+      responses:
+        "200":
+          description: Rendered HTML status page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /metrics:
+    get:
+      tags: [Public]
+      summary: Prometheus metrics scrape endpoint
+      responses:
+        "200":
+          description: Prometheus exposition text format
+
+  /api/v1/openapi.yaml:
+    get:
+      tags: [Public]
+      summary: OpenAPI 3.1 specification YAML
+      responses:
+        "200":
+          description: Raw OpenAPI YAML specification
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /api/v1/status:
+    get:
+      tags: [Public]
+      summary: Public JSON status summary for public monitors
+      responses:
+        "200":
+          description: Overall status, public monitors, and active public incidents
+
+  /api/v1/monitors:
+    get:
+      tags: [Monitors]
+      security:
+        - BearerAuth: []
+      summary: List all configured monitors and live status (viewer+)
+      responses:
+        "200":
+          description: List of monitors
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  monitors:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MonitorView"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/monitors/{id}:
+    get:
+      tags: [Monitors]
+      security:
+        - BearerAuth: []
+      summary: Get single monitor details (viewer+)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Monitor view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MonitorView"
+        "404":
+          description: Monitor not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/monitors/{id}/results:
+    get:
+      tags: [Monitors]
+      security:
+        - BearerAuth: []
+      summary: Query recent check results for a monitor (viewer+)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        "200":
+          description: Check result list ordered newest first
+
+  /api/v1/monitors/{id}/uptime:
+    get:
+      tags: [Monitors]
+      security:
+        - BearerAuth: []
+      summary: Compute uptime percentage and SLO error budget (viewer+)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: window
+          in: query
+          schema:
+            type: string
+            enum: [24h, 7d, 30d]
+            default: 24h
+      responses:
+        "200":
+          description: Uptime and SLO budget report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  monitor_id:
+                    type: string
+                  window:
+                    type: string
+                  slo_target:
+                    type: number
+                  uptime_percent:
+                    type: number
+                  stats:
+                    $ref: "#/components/schemas/Stats"
+                  error_budget:
+                    $ref: "#/components/schemas/ErrorBudget"
+
+  /api/v1/monitors/{id}/pause:
+    post:
+      tags: [Monitors]
+      security:
+        - BearerAuth: []
+      summary: Pause probe execution for a monitor (operator+)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Monitor paused
+        "403":
+          description: Insufficient role
+        "404":
+          description: Monitor not found
+
+  /api/v1/monitors/{id}/resume:
+    post:
+      tags: [Monitors]
+      security:
+        - BearerAuth: []
+      summary: Resume probe execution for a monitor (operator+)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Monitor resumed
+        "403":
+          description: Insufficient role
+        "404":
+          description: Monitor not found
+
+  /api/v1/incidents:
+    get:
+      tags: [Incidents]
+      security:
+        - BearerAuth: []
+      summary: List incidents filtered by monitor or state (viewer+)
+      parameters:
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [open, resolved]
+        - name: monitor_id
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        "200":
+          description: Incident list
+
+  /api/v1/incidents/{id}:
+    get:
+      tags: [Incidents]
+      security:
+        - BearerAuth: []
+      summary: Get single incident by ID (viewer+)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Incident record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Incident"
+        "404":
+          description: Incident not found
+
+  /api/v1/incidents/{id}/acknowledge:
+    post:
+      tags: [Incidents]
+      security:
+        - BearerAuth: []
+      summary: Acknowledge an incident (operator+)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                by:
+                  type: string
+      responses:
+        "200":
+          description: Updated acknowledged incident
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Incident"
+        "404":
+          description: Incident not found
+        "409":
+          description: Incident already acknowledged
+
+  /api/v1/admin/reload:
+    post:
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      summary: Hot-reload monitors, maintenance windows, and status metadata from disk (admin)
+      responses:
+        "200":
+          description: Configuration reloaded
+        "400":
+          description: Invalid configuration on disk
+        "403":
+          description: Insufficient role

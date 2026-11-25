@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	apispec "github.com/Justity/uptime-monitor/api"
 	"github.com/Justity/uptime-monitor/internal/config"
 )
 
@@ -62,7 +63,9 @@ monitors:
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	application, err := New(ctx, cfgPath, cfg, logger, Options{})
+	application, err := New(ctx, cfgPath, cfg, logger, Options{
+		OpenAPISpec: apispec.OpenAPIYAML,
+	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -135,6 +138,16 @@ monitors:
 	resp.Body.Close()
 	if !strings.Contains(string(body), "Reloaded Status") {
 		t.Fatalf("expected updated status title after reload")
+	}
+
+	resp, err = http.Get(baseURL + "/api/v1/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	specBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(specBody), "openapi: 3.1.0") {
+		t.Fatalf("unexpected openapi response: status=%d", resp.StatusCode)
 	}
 
 	cancel()
