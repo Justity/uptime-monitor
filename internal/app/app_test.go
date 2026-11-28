@@ -150,6 +150,16 @@ monitors:
 		t.Fatalf("unexpected openapi response: status=%d", resp.StatusCode)
 	}
 
+	resp, err = http.Get(baseURL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(metricsBody), "uptime_monitor_build_info") {
+		t.Fatalf("unexpected metrics response: status=%d", resp.StatusCode)
+	}
+
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("Run() error = %v", err)

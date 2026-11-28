@@ -17,6 +17,7 @@ import (
 	"github.com/Justity/uptime-monitor/internal/checker"
 	"github.com/Justity/uptime-monitor/internal/config"
 	"github.com/Justity/uptime-monitor/internal/engine"
+	"github.com/Justity/uptime-monitor/internal/metrics"
 	"github.com/Justity/uptime-monitor/internal/monitor"
 	"github.com/Justity/uptime-monitor/internal/notify"
 	"github.com/Justity/uptime-monitor/internal/scheduler"
@@ -85,6 +86,13 @@ func New(ctx context.Context, cfgPath string, cfg *config.Config, logger *slog.L
 	}
 	if !auth.Enabled() {
 		logger.Warn("API authentication is disabled; all endpoints allow anonymous access")
+	}
+
+	if cfg.Metrics.IsEnabled() && opts.MetricsHandler == nil && opts.EngineMetrics == nil && opts.NotifyMetrics == nil {
+		m := metrics.New(version.Version, version.Commit)
+		opts.MetricsHandler = m.Handler()
+		opts.EngineMetrics = m
+		opts.NotifyMetrics = m
 	}
 
 	disp := notify.NewDispatcher(
