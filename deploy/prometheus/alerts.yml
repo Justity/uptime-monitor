@@ -1,0 +1,38 @@
+groups:
+  - name: uptime_guard_alerts
+    rules:
+      - alert: MonitorDown
+        expr: uptime_monitor_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Monitor {{ $labels.monitor }} ({{ $labels.type }}) is down"
+          description: "Endpoint {{ $labels.monitor }} has reported down for more than 1 minute."
+
+      - alert: TLSCertExpiringSoon
+        expr: (uptime_monitor_tls_cert_expiry_timestamp_seconds - time()) / 86400 < 14
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TLS certificate expiring soon for {{ $labels.monitor }}"
+          description: "Certificate for {{ $labels.monitor }} expires in {{ printf \"%.1f\" $value }} days."
+
+      - alert: HighCheckLatency
+        expr: histogram_quantile(0.95, sum by (le, monitor) (rate(uptime_monitor_check_duration_seconds_bucket[5m]))) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High probe latency on {{ $labels.monitor }}"
+          description: "95th percentile check latency for {{ $labels.monitor }} exceeded 2 seconds over the last 5 minutes."
+
+      - alert: UptimeMonitorAbsent
+        expr: absent(up{job="uptime-monitor"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Uptime Guard scrape target unreachable"
+          description: "Prometheus has been unable to scrape uptime-monitor for more than 2 minutes."
