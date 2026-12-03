@@ -1,0 +1,11 @@
+.git
+.github
+.idea
+.editorconfig
+.golangci.yml
+bin
+data
+*.db*
+*.out
+coverage.*
+docs
