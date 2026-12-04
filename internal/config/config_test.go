@@ -219,4 +219,13 @@ func TestLoad_ExampleConfigs(t *testing.T) {
 	if prodCfg.ToMonitors()[0].Type != monitor.TypeHTTP {
 		t.Errorf("unexpected first monitor type: %s", prodCfg.ToMonitors()[0].Type)
 	}
+
+	composePath := filepath.Join("..", "..", "deploy", "compose", "config.yaml")
+	composeCfg, err := Load(composePath)
+	if err != nil {
+		t.Fatalf("Load(%s) error = %v", composePath, err)
+	}
+	if composeCfg.Storage.Driver != "postgres" || len(composeCfg.Monitors) < 3 {
+		t.Errorf("unexpected compose config: storage=%s monitors=%d", composeCfg.Storage.Driver, len(composeCfg.Monitors))
+	}
 }
