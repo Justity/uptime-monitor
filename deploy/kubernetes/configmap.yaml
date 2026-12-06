@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: uptime-monitor-config
+  namespace: uptime-guard
+data:
+  config.yaml: |
+    server:
+      listen: ":8080"
+      read_timeout: 10s
+      write_timeout: 15s
+      shutdown_timeout: 15s
+
+    log:
+      level: info
+      format: json
+
+    storage:
+      driver: postgres
+      dsn: ${DATABASE_URL}
+      retention: 720h
+
+    scheduler:
+      workers: 10
+      default_interval: 30s
+      default_timeout: 10s
+
+    auth:
+      enabled: true
+      api_keys:
+        - name: cluster-admin
+          role: admin
+          key: ${ADMIN_API_KEY}
+
+    status_page:
+      enabled: true
+      title: Uptime Guard Status
+      description: Internal and customer-facing service availability.
+
+    metrics:
+      enabled: true
+
+    monitors:
+      - id: self
+        name: Uptime Guard Health
+        type: http
+        target: http://localhost:8080/healthz
+        interval: 15s
+        timeout: 5s
+        group: Core
+        public: true
+        http:
+          expected_status: [200]
